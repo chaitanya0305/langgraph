@@ -1526,3 +1526,66 @@ async def test_wrapper_state_override_reaches_tool(
         "sync": sync_out["messages"][0].content,
         "async": async_out["messages"][0].content,
     } == {"sync": expected, "async": expected}
+
+
+@tool
+def key_error_tool(a: int) -> int:
+    """A tool that raises an error `handle_tool_errors` doesn't cover."""
+    raise KeyError(a)
+
+
+def _value_errors_only(e: ValueError) -> str:
+    return f"handled {e}"
+
+
+@pytest.mark.parametrize(
+    "handle_tool_errors",
+    [ValueError, (ValueError,), _value_errors_only],
+    ids=["type", "tuple", "typed_callable"],
+)
+async def test_wrapper_keeps_unhandled_tool_errors_raising(
+    handle_tool_errors: object,
+) -> None:
+    """A wrapper doesn't widen the errors `handle_tool_errors` turns into messages."""
+
+    def wrap(
+        request: ToolCallRequest,
+        execute: Callable[[ToolCallRequest], ToolMessage | Command],
+    ) -> ToolMessage | Command:
+        return execute(request)
+
+    async def awrap(
+        request: ToolCallRequest,
+        execute: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
+        return await execute(request)
+
+    tool_call: ToolCall = {"name": "key_error_tool", "args": {"a": 1}, "id": "call_1"}
+    state = {"messages": [AIMessage("", tool_calls=[tool_call])]}
+    config = _create_config_with_runtime()
+
+    for node in (
+        ToolNode([key_error_tool], handle_tool_errors=handle_tool_errors),
+        ToolNode(
+            [key_error_tool],
+            wrap_tool_call=wrap,
+            handle_tool_errors=handle_tool_errors,
+        ),
+    ):
+        with pytest.raises(KeyError):
+            node.invoke(state, config)
+    for node in (
+        ToolNode([key_error_tool], handle_tool_errors=handle_tool_errors),
+        ToolNode(
+            [key_error_tool],
+            wrap_tool_call=wrap,
+            handle_tool_errors=handle_tool_errors,
+        ),
+        ToolNode(
+            [key_error_tool],
+            awrap_tool_call=awrap,
+            handle_tool_errors=handle_tool_errors,
+        ),
+    ):
+        with pytest.raises(KeyError):
+            await node.ainvoke(state, config)
